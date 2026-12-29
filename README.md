@@ -24,3 +24,5 @@ Durum satırı: `require("ytmusic").status()`
 
 YouTube'un resmî bir müzik API'si yok; eklenti web sayfasının uçlarını kullanır. Google bunları değiştirirse bozulabilir ve
 kullanım YouTube'un hizmet şartlarına tabidir. Hesaba girmez, çerez okumaz, şarkı indirmez.
+
+Lisans: GPL-3.0
