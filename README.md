@@ -5,6 +5,12 @@ Kapak nvgui'nin resim tuvaliyle, ses `mpv` ile gelir. Düz Neovim'de (nvgui ekle
 
 Gerekenler: Neovim 0.11+, `mpv` 0.38+, `yt-dlp`, `curl`.
 
+lazy.nvim ile:
+
+    { "efex50/ytmusic.nvim", cmd = "YTMusic", opts = {} },
+
+Kullanım:
+
     :YTMusic barış manço       ara
     :YTMusic                   pencereyi aç
     :YTMusic pause|next|prev|stop
