@@ -1,10 +1,9 @@
 -- YouTube Music çalar: arama, kuyruk/radyo, kapak ve şarkı sözü.
--- Ses mpv ile (nvgui.mpv), kapak nvgui'nin resim tuvaliyle gösterilir. GUI yoksa kapaksız çalışır.
+-- Ses mpv ile (nvgui.mpv), arayüz nvgui uygulama kitiyle (ytmusic.ui) sunulur.
 local api = require("ytmusic.api")
+local ui_mod = require("ytmusic.ui")
 
 local M = {}
-local NS = vim.api.nvim_create_namespace("ytmusic")
-local BAR = 24
 
 local config = {
   radio = true,
@@ -26,7 +25,10 @@ local S = {
   volume = 100,
   gen = 0,
   search_gen = 0,
+  lyrics = nil,
 }
+
+local ui
 
 local function notify(msg, level)
   vim.notify("ytmusic: " .. msg, level or vim.log.levels.ERROR)
@@ -40,26 +42,16 @@ local function clock(sec)
   return ("%d:%02d"):format(sec / 60, sec % 60)
 end
 
-local function valid_win(win)
-  return win and vim.api.nvim_win_is_valid(win)
-end
-
-local function valid_buf(buf)
-  return buf and vim.api.nvim_buf_is_valid(buf)
-end
-
 local function current()
   return S.queue[S.pos]
 end
 
-local function fit(text, width)
-  if vim.fn.strdisplaywidth(text) > width then
-    while text ~= "" and vim.fn.strdisplaywidth(text) > width - 1 do
-      text = vim.fn.strcharpart(text, 0, vim.fn.strchars(text) - 1)
-    end
-    text = text .. "…"
-  end
-  return text .. (" "):rep(width - vim.fn.strdisplaywidth(text))
+local function render()
+  ui:invalidate()
+end
+
+local function render_bar()
+  ui:on_bar_change()
 end
 
 --- Durum satırı için: `%{%v:lua.require'ytmusic'.status()%}` değil, düz `status()` metni.
@@ -72,89 +64,40 @@ function M.status()
   return ("%s %s — %s %s/%s"):format(icon, t.title, t.artist, clock(S.time), clock(S.duration > 0 and S.duration or t.length))
 end
 
-local function render_bar()
-  if not valid_win(S.win) or vim.api.nvim_win_get_buf(S.win) ~= S.buf then
-    return
-  end
-  local text = " YouTube Music  /:ara  ?:tuşlar"
-  if current() then
-    local total = S.duration > 0 and S.duration or current().length or 0
-    local done = total > 0 and math.min(BAR, math.floor(S.time / total * BAR)) or 0
-    text = (" %s  %s%s  %%=%d%%%% "):format(
-      M.status():gsub("%%", "%%%%"), ("━"):rep(done), ("─"):rep(BAR - done), S.volume)
-  end
-  if text ~= S.bar then
-    S.bar = text
-    vim.wo[S.win].winbar = text
-  end
-end
-
-local function render()
-  if not valid_buf(S.buf) then
-    return
-  end
-  local list = S.view == "queue" and S.queue or S.results
-  local width = valid_win(S.win) and vim.api.nvim_win_get_width(S.win) - 2 or 80
-  local tw = math.max(12, math.floor((width - 12) * 0.5))
-  local aw = math.max(10, width - 12 - tw)
-  local head = S.view == "queue" and ("Sıra (%d)"):format(#S.queue)
-    or (S.query and ("Sonuçlar: %s"):format(S.query) or "Aramak için / tuşuna basın")
-  local lines, marks = { head }, { { 0, "Title" } }
-  for i, t in ipairs(list) do
-    local playing = current() and (S.view == "queue" and i == S.pos or S.view ~= "queue" and t.id == current().id)
-    lines[#lines + 1] = ("%s %s  %s %7s"):format(playing and "▶" or " ", fit(t.title, tw), fit(t.artist, aw),
-      t.length and clock(t.length) or "")
-    if playing then
-      marks[#marks + 1] = { #lines - 1, "String" }
-    end
-  end
-  vim.bo[S.buf].modifiable = true
-  vim.api.nvim_buf_set_lines(S.buf, 0, -1, false, lines)
-  vim.bo[S.buf].modifiable = false
-  vim.api.nvim_buf_clear_namespace(S.buf, NS, 0, -1)
-  for _, m in ipairs(marks) do
-    vim.api.nvim_buf_set_extmark(S.buf, NS, m[1], 0, { line_hl_group = m[2] })
-  end
-  render_bar()
-end
-
-local function set_lyrics(lines)
-  if not valid_buf(S.lyrics_buf) then
-    return
-  end
-  vim.bo[S.lyrics_buf].modifiable = true
-  vim.api.nvim_buf_set_lines(S.lyrics_buf, 0, -1, false, lines)
-  vim.bo[S.lyrics_buf].modifiable = false
-  if valid_win(S.lyrics_win) then
-    vim.api.nvim_win_set_cursor(S.lyrics_win, { 1, 0 })
-  end
-end
-
 local function show_details()
   local t = current()
   S.gen = S.gen + 1
   local gen = S.gen
-  if not t or not valid_win(S.win) then
+  if not t then
+    S.lyrics = nil
+    ui:on_cover_clear("")
+    ui:on_lyrics(true)
     return
   end
-  if valid_win(S.cover_win) then
-    api.cover(t, function(path)
-      if path and gen == S.gen and valid_win(S.cover_win) then
-        require("nvgui.image").attach(S.cover_win, path, { label = t.album or t.title })
-      end
-    end)
+  ui:on_cover_clear(t.album or t.title)
+  if not ui:is_open() then
+    return
   end
-  if not valid_win(S.lyrics_win) then
+  api.cover(t, function(path)
+    if gen == S.gen and ui:is_open() then
+      ui:on_cover(path, t.album or t.title)
+    end
+  end)
+  if not config.lyrics then
     return
   end
   if t.lyrics then
-    return set_lyrics(t.lyrics)
+    S.lyrics = t.lyrics
+    ui:on_lyrics(true)
+    return
   end
-  set_lyrics({ "Sözler yükleniyor…" })
+  S.lyrics = { "Sözler yükleniyor…" }
+  ui:on_lyrics(true)
   local function done(lines)
     t.lyrics = lines or t.lyrics
     if gen == S.gen then
-      set_lyrics(lines or { "Bu şarkının sözü bulunamadı." })
+      S.lyrics = lines or { "Bu şarkının sözü bulunamadı." }
+      ui:on_lyrics(true)
     end
   end
   api.radio(t.id, function(err, _, id)
@@ -219,14 +162,15 @@ local function player()
     if pos ~= S.pos and S.queue[pos] then
       S.pos, S.time, S.duration = pos, 0, 0
       render()
+      render_bar()
       show_details()
       prepare_next()
     end
   end)
   p:observe("time-pos", function(v)
-    if type(v) == "number" and math.floor(v) ~= math.floor(S.time) then
+    if type(v) == "number" then
       S.time = v
-      render_bar()
+      ui:on_time()
     end
   end)
   p:observe("duration", function(v)
@@ -255,6 +199,7 @@ local function player()
       S.loading = false
       local t = current()
       notify(("çalınamadı: %s (%s)"):format(t and t.title or "?", tostring(msg.file_error or "bilinmeyen hata")))
+      render_bar()
     end
   end)
   return p
@@ -286,7 +231,7 @@ function M.play(track)
   S.queue, S.pos, S.time, S.duration, S.loading = { vim.deepcopy(track) }, 1, 0, 0, true
   p:command({ "loadfile", url(track), "replace" })
   p:set("pause", false)
-  render()
+  render_bar()
   show_details()
   if not config.radio then
     return
@@ -324,16 +269,12 @@ function M.search(query)
     elseif #S.results == 0 then
       S.query = query .. " (sonuç yok)"
     end
-    render()
-    if #S.results > 0 and valid_win(S.win) then
-      vim.api.nvim_win_set_cursor(S.win, { 2, 0 })
+    if #S.results > 0 then
+      ui:on_search_results()
+    else
+      render()
     end
   end)
-end
-
-local function selected()
-  local row = vim.api.nvim_win_get_cursor(0)[1] - 1
-  return (S.view == "queue" and S.queue or S.results)[row], row
 end
 
 local function active(fn)
@@ -358,134 +299,67 @@ end
 
 function M.stop()
   S.play_gen = (S.play_gen or 0) + 1
+  S.gen = S.gen + 1
   if S.player then
     S.player:close()
     S.player = nil
   end
-  S.queue, S.pos, S.time, S.duration, S.paused, S.loading = {}, 0, 0, 0, false, false
-  render()
+  S.queue, S.pos, S.time, S.duration, S.paused, S.loading, S.lyrics = {}, 0, 0, 0, false, false, nil
+  ui:on_cover_clear("")
+  ui:on_lyrics(true)
+  render_bar()
 end
 
-local KEYS = {
-  { "<CR>", "çal (sırada: o şarkıya geç)", function()
-    local t, row = selected()
-    if not t then
-      return
+local function play_queue_index(idx)
+  if S.player and S.queue[idx] then
+    S.player:command({ "playlist-play-index", idx - 1 })
+    S.player:set("pause", false)
+  end
+end
+
+local function add_to_queue(track)
+  if track and append({ track }) then
+    if #S.queue == 1 then
+      S.player:command({ "playlist-play-index", 0 })
     end
-    if S.view == "queue" then
-      S.player:command({ "playlist-play-index", row - 1 })
-      S.player:set("pause", false)
-    else
-      M.play(t)
-    end
-  end },
-  { "a", "sıraya ekle", function()
-    local t = S.view ~= "queue" and selected()
-    if t and append({ t }) then
-      if #S.queue == 1 then
-        S.player:command({ "playlist-play-index", 0 })
-      end
-      notify("sıraya eklendi: " .. t.title, vim.log.levels.INFO)
-      render()
-    end
-  end },
-  { "/", "ara", function()
-    vim.ui.input({ prompt = "YouTube Music: " }, function(q)
-      M.search(q)
-    end)
-  end },
-  { "<Tab>", "sonuçlar / sıra", function()
-    S.view = S.view == "queue" and "results" or "queue"
+    notify("sıraya eklendi: " .. track.title, vim.log.levels.INFO)
     render()
-    pcall(vim.api.nvim_win_set_cursor, 0, { math.max(2, S.view == "queue" and S.pos + 1 or 2), 0 })
-  end },
-  { "<Space>", "duraklat / sürdür", function() M.pause() end },
-  { "n", "sonraki", function() M.next() end },
-  { "p", "önceki", function() M.prev() end },
-  { "l", "10 sn ileri", function() M.seek(10) end },
-  { "h", "10 sn geri", function() M.seek(-10) end },
-  { "+", "sesi aç", function() M.volume(5) end },
-  { "-", "sesi kıs", function() M.volume(-5) end },
-  { "q", "pencereyi kapat, müzik sürsün", function() M.close() end },
-  { "Q", "durdur ve kapat", function()
-    M.stop()
-    M.close()
-  end },
-}
-
-local function scratch(name)
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_name(buf, "ytmusic://" .. name)
-  vim.bo[buf].bufhidden = "hide"
-  vim.bo[buf].modifiable = false
-  return buf
-end
-
-local function plain(win, wrap)
-  for name, value in pairs({
-    number = false, relativenumber = false, signcolumn = "no", foldcolumn = "0", list = false, spell = false,
-    wrap = wrap, linebreak = wrap, cursorline = not wrap,
-  }) do
-    vim.api.nvim_set_option_value(name, value, { win = win, scope = "local" })
   end
 end
 
-local function build()
-  if not valid_buf(S.buf) then
-    S.buf = scratch("liste")
-    vim.bo[S.buf].filetype = "ytmusic"
-    for _, k in ipairs(KEYS) do
-      vim.keymap.set("n", k[1], k[3], { buffer = S.buf, nowait = true, silent = true, desc = "ytmusic: " .. k[2] })
+ui = ui_mod.new({
+  state = function() return S end,
+  config = function() return config end,
+  current = current,
+  clock = clock,
+  play = M.play,
+  play_queue_index = play_queue_index,
+  add_to_queue = add_to_queue,
+  search = M.search,
+  pause = M.pause,
+  next = M.next,
+  prev = M.prev,
+  seek = M.seek,
+  seek_to = function(sec)
+    if S.player and current() then
+      S.player:command({ "seek", math.max(0, sec), "absolute" })
     end
-    vim.keymap.set("n", "?", function()
-      local out = {}
-      for _, k in ipairs(KEYS) do
-        out[#out + 1] = ("%-8s %s"):format(k[1], k[2])
-      end
-      vim.api.nvim_echo({ { table.concat(out, "\n") } }, false, {})
-    end, { buffer = S.buf, nowait = true, desc = "ytmusic: tuşlar" })
-  end
-  vim.cmd("tab split")
-  S.win = vim.api.nvim_get_current_win()
-  vim.api.nvim_win_set_buf(S.win, S.buf)
-  plain(S.win, false)
-  S.bar = nil
-
-  local ok, image = pcall(require, "nvgui.image")
-  local cover = ok and image.available()
-  if cover or config.lyrics then
-    vim.cmd("rightbelow vsplit")
-    local side = vim.api.nvim_get_current_win()
-    vim.api.nvim_win_set_width(side, math.max(30, math.floor(vim.o.columns * 0.36)))
-    if config.lyrics then
-      S.lyrics_buf = valid_buf(S.lyrics_buf) and S.lyrics_buf or scratch("sözler")
-      vim.api.nvim_win_set_buf(side, S.lyrics_buf)
-      S.lyrics_win = side
-      vim.wo[side].winbar = ""
-      plain(side, true)
-      if cover then
-        vim.cmd("aboveleft split")
-        S.cover_win = vim.api.nvim_get_current_win()
-      end
-    else
-      S.cover_win = side
-    end
-    if S.cover_win and valid_win(S.cover_win) then
-      local empty = vim.api.nvim_create_buf(false, true)
-      vim.bo[empty].bufhidden = "wipe"
-      vim.api.nvim_win_set_buf(S.cover_win, empty)
-      vim.wo[S.cover_win].winbar = ""
-      plain(S.cover_win, false)
-    end
-  end
-  vim.api.nvim_set_current_win(S.win)
-end
+  end,
+  volume = M.volume,
+  stop = M.stop,
+  close = function() M.close() end,
+  on_ui_closed = function()
+    S.gen = S.gen + 1
+  end,
+})
 
 function M.open(query)
-  if valid_win(S.win) and vim.api.nvim_win_get_buf(S.win) == S.buf then
-    vim.api.nvim_set_current_win(S.win)
-  else
-    build()
+  local ok, err_or_created = ui:open()
+  if not ok then
+    notify(err_or_created)
+    return
+  end
+  if err_or_created then
     render()
     show_details()
   end
@@ -494,20 +368,10 @@ function M.open(query)
   end
 end
 
---- Pencereleri kapatır; müzik çalmayı sürdürür.
+--- Arayüzü kapatır; müzik çalmayı sürdürür.
 function M.close()
   S.gen = S.gen + 1
-  local wins = { S.cover_win or false, S.lyrics_win or false, S.win or false }
-  S.cover_win, S.lyrics_win, S.win = nil, nil, nil
-  for _, win in ipairs(wins) do
-    if win and valid_win(win) then
-      if #vim.api.nvim_list_wins() == 1 then
-        vim.cmd("enew")
-      else
-        vim.api.nvim_win_close(win, true)
-      end
-    end
-  end
+  ui:close()
 end
 
 function M.setup(opts)
@@ -522,4 +386,5 @@ function M.setup(opts)
 end
 
 M._state = S
+M._ui = ui
 return M
